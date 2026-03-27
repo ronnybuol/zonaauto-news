@@ -1,0 +1,26 @@
+# WordPress
+*.log
+.htaccess
+wp-config.php
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Build
+*.zip
+node_modules/
+vendor/
+
+# Sensitive
+.env
+*.pem
+config.local.php
