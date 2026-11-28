@@ -31,6 +31,14 @@
 
 ---
 
+## Direct Syndication — 3.4.0 Release Candidate
+
+Mode baru khusus APOC Wire mengambil content:encoded dari RSS tanpa AI. Modul terpisah, nonaktif secara default, tidak mengubah tabel dan pengaturan lama.
+
+**Update dari versi lama:** backup database dan folder plugin, gunakan ZIP dengan folder akar sesuai folder plugin aktif. Jangan melakukan clean install atau menghapus tabel. Buka ZonAuto News → Direct Syndication, pilih kategori Siaran Pers dan author, simpan tanpa mengaktifkan jadwal, lalu impor satu draft. Periksa gambar <= 300.000 byte, label, isi lengkap, tautan dan robots. Lakukan uji regresi sebelum mengaktifkan jadwal dan auto-publish.
+
+WordPress 6.2+, PHP 8.0+, SimpleXML dan GD/ImageMagick diperlukan. WP-Cron bergantung pada lalu lintas/real cron server. Pengecualian homepage hanya query utama; blok tema dan Google News Sitemap perlu pengaturan lokal. Gambar inline masih menggunakan URL sumber. Mode awal khusus satu mitra.
+
 ## Apa Itu ZonAuto News?
 
 ZonAuto News adalah plugin WordPress yang mengotomasi alur kerja jurnalistik digital:
