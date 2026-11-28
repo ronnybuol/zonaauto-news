@@ -33,9 +33,9 @@ jobs:
           cp zonauto-news.php README.md readme.txt CHANGELOG.md /tmp/zonauto-package/zonauto-final/
           cp -r admin includes /tmp/zonauto-package/zonauto-final/
           cd /tmp/zonauto-package
-          zip -qr "$GITHUB_WORKSPACE/zonauto-final-3.4.0-rc2.zip" zonauto-final
-          unzip -t "$GITHUB_WORKSPACE/zonauto-final-3.4.0-rc2.zip"
+          zip -qr "$GITHUB_WORKSPACE/zonauto-final-3.4.0-rc3.zip" zonauto-final
+          unzip -t "$GITHUB_WORKSPACE/zonauto-final-3.4.0-rc3.zip"
       - uses: actions/upload-artifact@v4
         with:
-          name: zonauto-final-3.4.0-rc2
-          path: zonauto-final-3.4.0-rc2.zip
+          name: zonauto-final-3.4.0-rc3
+          path: zonauto-final-3.4.0-rc3.zip
