@@ -260,7 +260,7 @@ class ZonAuto_Syndication {
             foreach ($xp->query('//body//*[self::h1 or self::h2 or self::h3 or self::h4 or self::h5 or self::h6 or self::p or self::div]') as $node) {
                 $tag=strtolower($node->nodeName);
                 $txt=trim($node->textContent);
-                $marked=preg_match('/^[■▪◼●•◆]\s*/u',$txt);
+                $marked=preg_match('/^[■▪◼●•◆▼▽▶►【]\s*/u',$txt);
                 // Only short marker-led blocks, or standalone bold paragraphs, count as headings.
                 $bold=false;
                 if ($tag==='p') {
@@ -277,16 +277,21 @@ class ZonAuto_Syndication {
             }
             foreach ($headings as $node) {
                 if (!$node->parentNode) continue;
-                $h=$doc->createElement('h2');
+                $p=$doc->createElement('p');
+                $h=$doc->createElement('strong');
+                $p->appendChild($h);
                 // Move markup, not plain text, to preserve emphasis and links.
                 while ($node->firstChild) $h->appendChild($node->firstChild);
                 $texts=$xp->query('.//text()',$h);
                 foreach ($texts as $t) {
                     if (trim($t->nodeValue)==='') continue;
-                    $t->nodeValue=preg_replace('/^\s*[■▪◼●•◆]+\s*/u','',$t->nodeValue);
+                    $t->nodeValue=preg_replace('/^\s*[■▪◼●•◆▼▽▶►]+\s*/u','',$t->nodeValue);
                     break;
                 }
-                $node->parentNode->replaceChild($h,$node);
+                foreach ($texts as $t) {
+                    $t->nodeValue=str_replace(['【','】'],'',$t->nodeValue);
+                }
+                $node->parentNode->replaceChild($p,$node);
             }
             if ($featured!=='') {
                 $img=$xp->query('//body//img')->item(0);
