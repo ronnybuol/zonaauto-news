@@ -3,7 +3,7 @@ Contributors: zonautara
 Tags: auto-post, news, scraping, rss, claude-ai, facebook
 Requires at least: 6.2
 Requires PHP: 8.0
-Stable tag: 3.4.0-rc.1
+Stable tag: 3.4.0-rc.2
 License: GPLv2 or later
 
 Plugin otomasi berita: scraping RSS → rewrite Claude AI → auto-post WordPress & Facebook.
@@ -38,7 +38,7 @@ ZonAuto News adalah plugin WordPress untuk zonautara.com yang secara otomatis:
 
 == Pembaruan dari versi 3.3.1 ==
 
-Backup database dan folder plugin. Gunakan ZIP dengan folder akar zonauto-news (sesuaikan jika nama folder produksi berbeda). Pilih Replace current with uploaded pada dashboard WordPress. Jangan uninstall atau menghapus tabel database.
+Backup database dan folder plugin. Gunakan ZIP dengan folder akar zonauto-final (sesuaikan jika nama folder produksi berbeda). Pilih Replace current with uploaded pada dashboard WordPress. Jangan uninstall atau menghapus tabel database.
 
 Direct Syndication: buka ZonAuto News > Direct Syndication; pilih kategori siaran-pers dan author APOC Wire; simpan dengan jadwal dan auto-publish nonaktif; klik Impor satu draft. Verifikasi isi, gambar <= 300.000 byte, label, robots, kategori, dan log. Uji regresi Rewrite/Rangkuman sebelum mengaktifkan jadwal. Gambar inline tetap menggunakan URL sumber. Pemisahan blok homepage khusus tema dan Google News Sitemap perlu verifikasi lokal.
 
