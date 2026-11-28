@@ -165,7 +165,7 @@ class ZonAuto_Syndication {
             foreach ($xml->channel->item as $item) {
                 if ($stats['posted_wp']>=($test?1:5)) break;
                 $url=esc_url_raw(trim((string)$item->link),['https']);
-                $title=sanitize_text_field((string)$item->title);
+                $title=self::clean_title((string)$item->title);
                 if (!$url || strpos($url,'https://')!==0 || !$title || ZonAuto_Database::is_duplicate($url)) continue;
                 if (get_posts(['post_type'=>'post','post_status'=>['publish','draft','pending','future','private','trash'],'meta_key'=>'_zonauto_source_url','meta_value'=>$url,'fields'=>'ids','numberposts'=>1])) continue;
                 $guid=trim((string)$item->guid);
@@ -178,7 +178,7 @@ class ZonAuto_Syndication {
                 $date=strtotime((string)$item->pubDate);
                 if (!$date || $date>time()) { $stats['errors']++; continue; }
                 if (!$test && $date < (int)($s['start_at']??0)) continue;
-                $html=self::sanitize_release($html);
+                $html=self::format_release(self::sanitize_release($html));
                 if (!trim(wp_strip_all_tags($html))) { $stats['errors']++; continue; }
                 $media=$item->children('http://search.yahoo.com/mrss/');
                 $image='';
@@ -200,16 +200,24 @@ class ZonAuto_Syndication {
                     $im=new WP_HTML_Tag_Processor($html);
                     if ($im->next_tag('IMG')) $image=esc_url_raw((string)$im->get_attribute('src'),['https']);
                 }
-                $body='<p><strong>SIARAN PERS BERBAYAR</strong> — Konten distribusi APOC Wire, bukan produk peliputan independen redaksi Zonautara.com.</p>'.$html.'<p>Sumber: <a rel="sponsored nofollow noopener" href="'.esc_url($url).'">APOC Wire</a></p>';
+                $footer='<p><em>Sumber: <a rel="sponsored nofollow noopener" href="'.esc_url($url).'">APOC Wire</a> — Konten berbayar.</em></p>';
+                $body=$html.$footer;
                 $id=wp_insert_post(wp_slash(['post_title'=>$title,'post_content'=>$body,'post_status'=>'draft','post_author'=>(int)$s['author'],'post_category'=>[(int)$s['category']],'meta_input'=>['_zonauto_direct_key'=>$key,'_zonauto_source_url'=>$url,'_zonauto_direct_noindex'=>empty($s['index'])?'1':'0','_yoast_wpseo_meta-robots-noindex'=>empty($s['index'])?'1':'0','rank_math_robots'=>empty($s['index'])?['noindex']:[]]]),true);
                 if (is_wp_error($id)||!$id) { $stats['errors']++; continue; }
                 if (!$image || !self::featured_image($id,$image,$title)) {
                     $stats['errors']++;
                     update_post_meta($id,'_zonauto_direct_image_error','Featured image import failed; review draft.');
                     update_post_meta($id,'_zonauto_direct_image_url',$image);
-                } elseif (!$test && !empty($s['publish'])) {
-                    $published=wp_update_post(['ID'=>$id,'post_status'=>'publish'],true);
-                    if (is_wp_error($published) || !$published || get_post_status($id)!=='publish') $stats['errors']++;
+                } else {
+                    // Only remove the inline duplicate after the featured image actually exists.
+                    $clean=self::format_release($html,$image).$footer;
+                    $updated=wp_update_post(wp_slash(['ID'=>$id,'post_content'=>$clean]),true);
+                    if (is_wp_error($updated) || !$updated) {
+                        $stats['errors']++;
+                    } elseif (!$test && !empty($s['publish'])) {
+                        $published=wp_update_post(['ID'=>$id,'post_status'=>'publish'],true);
+                        if (is_wp_error($published) || !$published || get_post_status($id)!=='publish') $stats['errors']++;
+                    }
                 }
                 ZonAuto_Database::mark_fetched($url,'APOC Wire',$title,'direct');
                 if (get_post_status($id)==='publish') ZonAuto_Database::mark_posted($url,$id);
@@ -228,6 +236,82 @@ class ZonAuto_Syndication {
             update_option('zonauto_direct_last_run',array_merge($stats,['at'=>current_time('mysql'),'test'=>$test,'message'=>$stats_error??'']),false);
         }
         return $stats;
+    }
+    public static function clean_title(string $title): string {
+        $title=html_entity_decode($title,ENT_QUOTES|ENT_HTML5,'UTF-8');
+        $title=sanitize_text_field($title);
+        $title=preg_replace('/[\[\]【】［］]/u','',$title);
+        return trim(preg_replace('/\s+/u',' ',$title));
+    }
+    private static function image_key(string $url): string {
+        $parts=parse_url(trim(html_entity_decode($url,ENT_QUOTES|ENT_HTML5,'UTF-8')));
+        if (!$parts || empty($parts['host']) || empty($parts['path'])) return '';
+        // Preserve path case and query: distinct resources must not be removed.
+        return strtolower($parts['host']).($parts['port']??'').$parts['path'].(isset($parts['query'])?'?'.$parts['query']:'');
+    }
+    public static function format_release(string $html,string $featured=''): string {
+        if (!class_exists('DOMDocument')) return $html;
+        $doc=new DOMDocument('1.0','UTF-8');
+        $old=libxml_use_internal_errors(true);
+        try {
+            if (!$doc->loadHTML('<!DOCTYPE html><html><head><meta charset="UTF-8"></head><body>'.$html.'</body></html>',LIBXML_NONET)) return $html;
+            $xp=new DOMXPath($doc);
+            $headings=[];
+            foreach ($xp->query('//body//*[self::h1 or self::h2 or self::h3 or self::h4 or self::h5 or self::h6 or self::p or self::div]') as $node) {
+                $tag=strtolower($node->nodeName);
+                $txt=trim($node->textContent);
+                $marked=preg_match('/^[■▪◼●•◆]\s*/u',$txt);
+                // Only short marker-led blocks, or standalone bold paragraphs, count as headings.
+                $bold=false;
+                if ($tag==='p') {
+                    $elements=0; $other=false;
+                    foreach ($node->childNodes as $child) {
+                        if ($child instanceof DOMElement) {
+                            $elements++;
+                            if (!in_array(strtolower($child->tagName),['b','strong'],true)) $other=true;
+                        } elseif (trim($child->textContent)!=='') $other=true;
+                    }
+                    $bold=$elements===1 && !$other;
+                }
+                if (preg_match('/^h[1-6]$/',$tag) || (($marked || $bold) && strlen($txt)<=300 && !$xp->query('.//img|.//br|.//p|.//div|.//ul|.//ol|.//table|.//figure|.//a',$node)->length)) $headings[]=$node;
+            }
+            foreach ($headings as $node) {
+                if (!$node->parentNode) continue;
+                $h=$doc->createElement('h2');
+                // Move markup, not plain text, to preserve emphasis and links.
+                while ($node->firstChild) $h->appendChild($node->firstChild);
+                $texts=$xp->query('.//text()',$h);
+                foreach ($texts as $t) {
+                    if (trim($t->nodeValue)==='') continue;
+                    $t->nodeValue=preg_replace('/^\s*[■▪◼●•◆]+\s*/u','',$t->nodeValue);
+                    break;
+                }
+                $node->parentNode->replaceChild($h,$node);
+            }
+            if ($featured!=='') {
+                $img=$xp->query('//body//img')->item(0);
+                $key=self::image_key($featured);
+                if ($img && $key!=='' && self::image_key($img->getAttribute('src'))===$key) {
+                    $parent=$img->parentNode;
+                    $parent->removeChild($img);
+                    // Remove empty wrappers only, never accompanying text or another image.
+                    while ($parent instanceof DOMElement && in_array(strtolower($parent->tagName),['a','p','div','span','figure','picture'],true) && trim($parent->textContent)==='' && !$xp->query('.//img|.//video|.//iframe|.//source',$parent)->length) {
+                        $next=$parent->parentNode;
+                        if (!$next) break;
+                        $next->removeChild($parent); $parent=$next;
+                    }
+                }
+            }
+            $body=$doc->getElementsByTagName('body')->item(0);
+            if (!$body) return $html;
+            $out='';
+            foreach ($body->childNodes as $node) $out.=$doc->saveHTML($node);
+            // DOM decodes entities; restore shortcode protection after serialization.
+            return str_replace(['[',']'],['&#91;','&#93;'],$out);
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($old);
+        }
     }
     public static function sanitize_release(string $html): string {
         // Remove executable embeds, forms, scripts and styles. Preserve article structure.
