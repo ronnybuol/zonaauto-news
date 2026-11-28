@@ -14,6 +14,7 @@ class ZonAuto_Syndication {
         add_action('admin_post_zonauto_direct_test', [__CLASS__, 'test']);
         add_action('admin_post_zonauto_direct_unlock', [__CLASS__, 'unlock']);
         add_action('pre_get_posts', [__CLASS__, 'exclude_home']);
+        add_action('transition_post_status', [__CLASS__, 'sync_status'], 10, 3);
         add_filter('wpseo_robots_array', [__CLASS__, 'rank_robots']);
         add_filter('rank_math/frontend/robots', [__CLASS__, 'rank_robots']);
         if (!empty(self::sources()['apoc']['enabled']) && !wp_next_scheduled(self::HOOK)) {
@@ -74,12 +75,22 @@ class ZonAuto_Syndication {
         wp_safe_redirect(admin_url('admin.php?page=zonauto-direct')); exit;
     }
     public static function exclude_home($query): void {
-        if (is_admin() || !$query->is_main_query() || !$query->is_home()) return;
+        if (is_admin() || !$query->is_main_query() || !$query->is_home() || $query->is_feed()) return;
         $s=self::sources()['apoc']??[];
         if (empty($s['category']) || !($s['exclude_home']??true)) return;
         $exclude=(array)$query->get('category__not_in');
         $exclude[]=(int)$s['category'];
         $query->set('category__not_in',array_unique($exclude));
+    }
+    public static function sync_status($new,$old,$post): void {
+        if ($post->post_type!=='post' || $new===$old || !get_post_meta($post->ID,'_zonauto_direct_key',true)) return;
+        $url=get_post_meta($post->ID,'_zonauto_source_url',true);
+        if (!$url) return;
+        if ($new==='publish') ZonAuto_Database::mark_posted($url,$post->ID);
+        else {
+            global $wpdb;
+            $wpdb->update($wpdb->prefix.'zonauto_articles',['status'=>$new==='trash'?'trash':'draft','wp_post_id'=>$post->ID],['url_hash'=>hash('sha256',$url)]);
+        }
     }
     public static function test(): void {
         if (!current_user_can('manage_options')) wp_die('Forbidden');
@@ -110,9 +121,10 @@ class ZonAuto_Syndication {
                 $url=esc_url_raw(trim((string)$item->link),['https']);
                 $title=sanitize_text_field((string)$item->title);
                 if (!$url || !$title || ZonAuto_Database::is_duplicate($url)) continue;
+                if (get_posts(['post_type'=>'post','post_status'=>['publish','draft','pending','future','private','trash'],'meta_key'=>'_zonauto_source_url','meta_value'=>$url,'fields'=>'ids','numberposts'=>1])) continue;
                 $guid=trim((string)$item->guid);
                 $key=hash('sha256','apoc|'.($guid?:$url));
-                if (get_posts(['post_type'=>'post','post_status'=>'any','meta_key'=>'_zonauto_direct_key','meta_value'=>$key,'fields'=>'ids','numberposts'=>1])) continue;
+                if (get_posts(['post_type'=>'post','post_status'=>['publish','draft','pending','future','private','trash'],'meta_key'=>'_zonauto_direct_key','meta_value'=>$key,'fields'=>'ids','numberposts'=>1])) continue;
                 $encoded=$item->children('http://purl.org/rss/1.0/modules/content/');
                 $html=(string)$encoded->encoded;
                 if (!trim($html) && !empty($s['description_full'])) $html=(string)$item->description;
@@ -146,9 +158,10 @@ class ZonAuto_Syndication {
                 if (!$image || !self::featured_image($id,$image,$title)) {
                     $stats['errors']++;
                     update_post_meta($id,'_zonauto_direct_image_error','Featured image import failed; review draft.');
+                    update_post_meta($id,'_zonauto_direct_image_url',$image);
                 } elseif (!$test && !empty($s['publish'])) {
                     $published=wp_update_post(['ID'=>$id,'post_status'=>'publish'],true);
-                    if (is_wp_error($published) || !$published) $stats['errors']++;
+                    if (is_wp_error($published) || !$published || get_post_status($id)!=='publish') $stats['errors']++;
                 }
                 ZonAuto_Database::mark_fetched($url,'APOC Wire',$title,'direct');
                 if (get_post_status($id)==='publish') ZonAuto_Database::mark_posted($url,$id);
@@ -159,12 +172,12 @@ class ZonAuto_Syndication {
                 $stats['articles_new']++; $stats['posted_wp']++;
             }
         } catch (Throwable $e) {
-            $stats['errors']++; error_log('[ZonAuto Direct] '.$e->getMessage());
+            $stats['errors']++; $stats_error=$e->getMessage(); error_log('[ZonAuto Direct] '.$stats_error);
         } finally {
             delete_option('zonauto_direct_lock');
             $stats['duration_sec']=round(microtime(true)-$start,2);
             ZonAuto_Database::log_run($stats);
-            update_option('zonauto_direct_last_run',array_merge($stats,['at'=>current_time('mysql'),'test'=>$test]),false);
+            update_option('zonauto_direct_last_run',array_merge($stats,['at'=>current_time('mysql'),'test'=>$test,'message'=>$stats_error??'']),false);
         }
         return $stats;
     }
