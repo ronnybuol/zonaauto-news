@@ -4,6 +4,15 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.0.0/).
 
 ---
 
+## [3.4.0-rc.2] — 2026-11-28
+
+- Bersihkan tanda kurung siku pada judul siaran pers.
+- Normalisasi subjudul menjadi H2.
+- Hapus gambar pertama di body hanya jika sama dengan featured image yang berhasil diimpor.
+- Pindahkan keterangan konten berbayar ke footer sumber.
+- Tidak mengubah draft yang sudah ada, konfigurasi atau tabel database.
+- Paket update menggunakan folder produksi zonauto-final.
+
 ## [3.4.0-rc.1] — 2026-11-28
 
 ### Ditambahkan
