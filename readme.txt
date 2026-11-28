@@ -3,7 +3,7 @@ Contributors: zonautara
 Tags: auto-post, news, scraping, rss, claude-ai, facebook
 Requires at least: 6.2
 Requires PHP: 8.0
-Stable tag: 3.4.0-rc.2
+Stable tag: 3.4.0-rc.3
 License: GPLv2 or later
 
 Plugin otomasi berita: scraping RSS → rewrite Claude AI → auto-post WordPress & Facebook.
