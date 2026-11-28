@@ -25,3 +25,14 @@ verify(ZonAuto_Syndication::FEATURED_MAX_BYTES===300000,'Editorial image byte ca
 $key=hash('sha256','apoc|'.(string)$item->guid);
 verify($key===hash('sha256','apoc|fixture-1'),'Stable synthetic GUID hash (not database deduplication)');
 echo "Smoke tests complete; real WordPress, image compression and feed tests remain required.".PHP_EOL;
+
+function sanitize_text_field($s) { return trim(strip_tags($s)); }
+verify(ZonAuto_Syndication::clean_title('【Hotel】 Nikmati [Kobe]')==='Hotel Nikmati Kobe','Title brackets removed');
+$sample='<p><a href="https://example.org/photo.jpg"><img src="https://example.org/photo.jpg"></a></p><h3>■ Subjudul</h3><p><strong>■ Subjudul dua</strong></p><p>Isi asli &amp; data [abc].</p><p><img src="https://example.org/photo2.jpg"></p>';
+$formatted=ZonAuto_Syndication::format_release($sample,'https://example.org/photo.jpg');
+verify(strpos($formatted,'photo.jpg')===false,'Identical lead image and empty link removed');
+verify(strpos($formatted,'photo2.jpg')!==false,'Other image retained');
+verify(substr_count($formatted,'<h2>')===2 && strpos($formatted,'■')===false,'Subheadings normalized to H2');
+verify(strpos($formatted,'Isi asli &amp; data &#91;abc&#93;.')!==false,'Body text and shortcode protection retained');
+verify(strpos(ZonAuto_Syndication::format_release($sample,'https://example.org/other.jpg'),'photo.jpg')!==false,'Different first image retained');
+verify(strpos(ZonAuto_Syndication::format_release($sample),'photo.jpg')!==false,'Image retained when no featured image confirmed');
