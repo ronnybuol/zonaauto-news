@@ -5,6 +5,7 @@ defined('ABSPATH') || exit;
 class ZonAuto_Syndication {
     const HOOK = 'zonauto_run_syndication';
     const OPTION = 'zonauto_direct_sources';
+    const FEATURED_MAX_BYTES = 300000;
 
     public static function init(): void {
         add_action(self::HOOK, [__CLASS__, 'run']);
@@ -139,6 +140,7 @@ class ZonAuto_Syndication {
         require_once ABSPATH.'wp-admin/includes/image.php';
         $tmp=wp_tempnam('zonauto-direct-image');
         if (!$tmp) return false;
+        $compressed='';
         try {
             $res=wp_safe_remote_get($url,['timeout'=>20,'sslverify'=>true,'redirection'=>2,'stream'=>true,'filename'=>$tmp,'limit_response_size'=>8388609]);
             if (is_wp_error($res) || wp_remote_retrieve_response_code($res)!==200 || filesize($tmp)>8388608) return false;
@@ -147,12 +149,58 @@ class ZonAuto_Syndication {
             if (!$ext) return false;
             $size=@getimagesize($tmp);
             if (!$size || $size[0]*$size[1]>25000000) return false;
-            $file=['name'=>'apoc-'.substr(hash('sha256',$url),0,20).'.'.$ext,'tmp_name'=>$tmp];
+            $upload=$tmp;
+            if (filesize($tmp)>self::FEATURED_MAX_BYTES) {
+                // Preserve aspect ratio; never upload a file over the editorial limit.
+                $editor=wp_get_image_editor($tmp);
+                if (is_wp_error($editor)) return false;
+                $compressed=wp_tempnam('zonauto-direct-compressed');
+                if (!$compressed) return false;
+                // JPEG for photographic JPEG sources; WebP for other formats if supported.
+                $target=($mime==='image/jpeg')?'image/jpeg':'image/webp';
+                if (!wp_image_editor_supports(['mime_type'=>$target])) return false;
+                $ext=($target==='image/jpeg')?'jpg':'webp';
+                $base=$compressed;
+                $compressed=$base.'.'.$ext;
+                @unlink($base);
+                $dim=$editor->get_size();
+                if (max($dim['width'],$dim['height'])>1600 && is_wp_error($editor->resize(1600,1600,false))) return false;
+                $ok=false;
+                foreach ([85,75,65,55,45,35,30,25] as $quality) {
+                    $q=$editor->set_quality($quality);
+                    if (is_wp_error($q)) return false;
+                    $saved=$editor->save($compressed,$target);
+                    if (is_wp_error($saved) || $saved['path']!==$compressed) {
+                        if (!is_wp_error($saved) && !empty($saved['path'])) @unlink($saved['path']);
+                        return false;
+                    }
+                    clearstatcache(true,$compressed);
+                    if (is_file($compressed) && filesize($compressed)>0 && filesize($compressed)<=self::FEATURED_MAX_BYTES) { $ok=true; break; }
+                    if ($quality<=55) {
+                        $dim=$editor->get_size();
+                        $w=max(1,(int)floor($dim['width']*0.8));
+                        $h=max(1,(int)floor($dim['height']*0.8));
+                        if (is_wp_error($editor->resize($w,$h,false))) return false;
+                    }
+                }
+                if (!$ok) return false;
+                $upload=$compressed;
+            }
+            clearstatcache(true,$upload);
+            if (!is_file($upload) || filesize($upload)>self::FEATURED_MAX_BYTES) return false;
+            $file=['name'=>'apoc-'.substr(hash('sha256',$url),0,20).'.'.$ext,'tmp_name'=>$upload];
             $attachment=media_handle_sideload($file,$id,'Foto: APOC Wire',['post_excerpt'=>'Foto: APOC Wire']);
             if (is_wp_error($attachment)) return false;
-            return (bool)set_post_thumbnail($id,$attachment);
+            $attached=get_attached_file($attachment);
+            if (!$attached || !is_file($attached) || filesize($attached)>self::FEATURED_MAX_BYTES) {
+                wp_delete_attachment($attachment,true);
+                return false;
+            }
+            if (!set_post_thumbnail($id,$attachment)) { wp_delete_attachment($attachment,true); return false; }
+            return true;
         } finally {
             if (is_file($tmp)) @unlink($tmp);
+            if ($compressed && is_file($compressed)) @unlink($compressed);
         }
     }
     public static function robots(array $robots): array {
