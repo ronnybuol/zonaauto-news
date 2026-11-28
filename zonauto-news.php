@@ -2,8 +2,10 @@
 /**
  * Plugin Name:  ZonAuto News
  * Plugin URI:   https://zonautara.com
- * Description:  Scraping berita otomatis via RSS → rewrite AI (Claude/OpenAI/Gemini) → auto-post WordPress & Facebook. Rangkuman multi-berita per region.
- * Version:      3.3.1
+ * Description:  Scraping berita otomatis via RSS → rewrite AI (Claude/OpenAI/Gemini) → auto-post WordPress & Facebook. Rangkuman multi-berita per region dan Direct Syndication RSS tanpa AI.
+ * Version:      3.4.0-rc.1
+ * Requires at least: 6.2
+ * Requires PHP: 8.0
  * Author:       ZonAuTara.com
  * Author URI:   https://zonautara.com
  * License:      GPL-2.0+
@@ -12,7 +14,7 @@
 
 defined('ABSPATH') || exit;
 
-define('ZONAUTO_VERSION',    '3.3.1');
+define('ZONAUTO_VERSION',    '3.4.0-rc.1');
 define('ZONAUTO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('ZONAUTO_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('ZONAUTO_DB_VERSION', '1.0');
