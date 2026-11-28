@@ -29,13 +29,17 @@ require_once ZONAUTO_PLUGIN_DIR . 'includes/class-facebook-publisher.php';
 require_once ZONAUTO_PLUGIN_DIR . 'includes/class-scheduler.php';
 require_once ZONAUTO_PLUGIN_DIR . 'includes/class-default-sources.php';
 require_once ZONAUTO_PLUGIN_DIR . 'admin/class-admin.php';
+require_once ZONAUTO_PLUGIN_DIR . 'includes/class-syndication.php';
 
 /* ─── Aktivasi & Deaktivasi ─────────────────────────────────────── */
 register_activation_hook(__FILE__, ['ZonAuto_Database', 'install']);
 register_deactivation_hook(__FILE__, ['ZonAuto_Scheduler', 'deactivate']);
+register_deactivation_hook(__FILE__, ['ZonAuto_Syndication', 'deactivate']);
 
 /* ─── Boot — pola IDENTIK v1.1 ──────────────────────────────────── */
 add_action('plugins_loaded', function () {
     ZonAuto_Admin::init();
     ZonAuto_Scheduler::init();
+    ZonAuto_Syndication::init();
+    add_filter('wp_robots', ['ZonAuto_Syndication', 'robots']);
 });
