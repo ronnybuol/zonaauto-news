@@ -13,6 +13,8 @@ class ZonAuto_Syndication {
         add_action('admin_post_zonauto_direct_save', [__CLASS__, 'save']);
         add_action('admin_post_zonauto_direct_test', [__CLASS__, 'test']);
         add_action('admin_post_zonauto_direct_unlock', [__CLASS__, 'unlock']);
+        add_action('admin_post_zonauto_direct_retry_image', [__CLASS__, 'retry_image']);
+        add_filter('wp_sitemaps_posts_query_args', [__CLASS__, 'sitemap_args'], 10, 2);
         add_action('pre_get_posts', [__CLASS__, 'exclude_home']);
         add_action('transition_post_status', [__CLASS__, 'sync_status'], 10, 3);
         add_filter('wpseo_robots_array', [__CLASS__, 'rank_robots']);
@@ -46,7 +48,7 @@ class ZonAuto_Syndication {
         echo '</p><p><label><input type="checkbox" name="enabled" value="1" '.checked(!empty($s['enabled']),true,false).'> Enable scheduled imports</label></p>';
         echo '<p><label><input type="checkbox" name="publish" value="1" '.checked(!empty($s['publish']),true,false).'> Publish automatically instead of draft</label></p>';
         echo '<p><label><input type="checkbox" name="index" value="1" '.checked(!empty($s['index']),true,false).'> Allow search indexing (confirm with partner)</label></p>';
-        echo '<p><label><input type="checkbox" name="description_full" value="1" '.checked(!empty($s['description_full']),true,false).'> Partner confirmed RSS description contains full article</label></p>';
+        echo '<p>Isi penuh wajib tersedia dalam content:encoded (RSS). Artikel ringkas tidak diterbitkan.</p>';
         echo '<p><label><input type="checkbox" name="exclude_home" value="1" '.checked($s['exclude_home']??true,true,false).'> Sembunyikan dari daftar berita utama homepage</label></p>';
         echo '<p>Featured image: maksimum 300 KB. Maksimum 5 rilis setiap eksekusi. Facebook dan AI tidak digunakan.</p><p>Impor terjadwal hanya mengambil rilis sejak pertama diaktifkan. Uji coba dapat mengambil satu rilis lama sebagai draft.</p>';
         submit_button('Simpan pengaturan'); echo '</form><form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="zonauto_direct_test">';
@@ -54,6 +56,17 @@ class ZonAuto_Syndication {
         $last=get_option('zonauto_direct_last_run',[]);
         if ($last) echo '<h2>Eksekusi terakhir</h2><pre>'.esc_html(wp_json_encode($last,JSON_PRETTY_PRINT|JSON_UNESCAPED_UNICODE)).'</pre>';
         echo '<p><a href="'.esc_url(admin_url('edit.php?category_name=siaran-pers')).'">Lihat artikel Siaran Pers</a></p>';
+        $failed=get_posts(['post_type'=>'post','post_status'=>'draft','meta_key'=>'_zonauto_direct_image_error','numberposts'=>20,'suppress_filters'=>false]);
+        if ($failed) {
+            echo '<h2>Draft yang perlu pemeriksaan gambar</h2><table class="widefat striped"><tbody>';
+            foreach ($failed as $post) {
+                echo '<tr><td><a href="'.esc_url(get_edit_post_link($post->ID,'raw')).'">'.esc_html($post->post_title).'</a></td><td><form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="zonauto_direct_retry_image"><input type="hidden" name="post_id" value="'.esc_attr($post->ID).'">';
+                wp_nonce_field('zonauto_direct_retry_image_'.$post->ID);
+                submit_button('Ulangi impor gambar','secondary','submit',false);
+                echo '</form></td></tr>';
+            }
+            echo '</tbody></table>';
+        }
         if (get_option('zonauto_direct_lock')) { echo '<p>Lock aktif. Pemulihan manual tersedia setelah 30 menit; pastikan tidak ada proses berjalan.</p><form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="zonauto_direct_unlock">'; wp_nonce_field('zonauto_direct_unlock'); submit_button('Pulihkan lock lama','secondary'); echo '</form>'; }
         echo '</div>';
     }
@@ -65,7 +78,7 @@ class ZonAuto_Syndication {
         $old=self::sources()['apoc']??[];
         $start_at=(int)($old['start_at']??0);
         if (!$start_at && !empty($_POST['enabled'])) $start_at=time();
-        update_option(self::OPTION,['apoc'=>['category'=>$cat,'author'=>$author,'enabled'=>!empty($_POST['enabled']),'publish'=>!empty($_POST['publish']),'index'=>!empty($_POST['index']),'description_full'=>!empty($_POST['description_full']),'exclude_home'=>!empty($_POST['exclude_home']),'start_at'=>$start_at]],false);
+        update_option(self::OPTION,['apoc'=>['category'=>$cat,'author'=>$author,'enabled'=>!empty($_POST['enabled']),'publish'=>!empty($_POST['publish']),'index'=>!empty($_POST['index']),'exclude_home'=>!empty($_POST['exclude_home']),'start_at'=>$start_at]],false);
         if (empty($_POST['enabled'])) self::deactivate();
         elseif (!wp_next_scheduled(self::HOOK)) wp_schedule_event(time()+60,'every_15_minutes',self::HOOK);
         wp_safe_redirect(admin_url('admin.php?page=zonauto-direct')); exit;
@@ -76,6 +89,35 @@ class ZonAuto_Syndication {
         $lock=(int)get_option('zonauto_direct_lock',0);
         if ($lock && time()-$lock>=1800) delete_option('zonauto_direct_lock');
         wp_safe_redirect(admin_url('admin.php?page=zonauto-direct')); exit;
+    }
+    public static function retry_image(): void {
+        if (!current_user_can('manage_options')) wp_die('Forbidden');
+        $id=absint($_POST['post_id']??0);
+        check_admin_referer('zonauto_direct_retry_image_'.$id);
+        if (get_post_type($id)!=='post' || get_post_status($id)!=='draft' || !get_post_meta($id,'_zonauto_direct_key',true)) wp_die('Bukan draft Direct Syndication.');
+        $url=(string)get_post_meta($id,'_zonauto_direct_image_url',true);
+        $result='Tidak ada URL gambar atau impor sedang berjalan.';
+        if ($url && add_option('zonauto_direct_lock',time(),'','no')) {
+            try {
+                if (has_post_thumbnail($id)) {
+                    $result='Featured image sudah ada; periksa ukuran secara manual.';
+                } elseif (self::featured_image($id,$url,get_the_title($id))) {
+                    delete_post_meta($id,'_zonauto_direct_image_error');
+                    $result='Gambar berhasil diimpor. Artikel tetap draft.';
+                } else $result='Impor gambar gagal. Artikel tetap draft.';
+            } catch (Throwable $e) {
+                $result='Impor gambar gagal. Artikel tetap draft.';
+                error_log('[ZonAuto Direct] '.$e->getMessage());
+            } finally { delete_option('zonauto_direct_lock'); }
+        }
+        wp_safe_redirect(add_query_arg('direct_result',$result,admin_url('admin.php?page=zonauto-direct'))); exit;
+    }
+    public static function sitemap_args(array $args,string $type): array {
+        if ($type!=='post') return $args;
+        $previous=(array)($args['meta_query']??[]);
+        $exclude=['relation'=>'OR',['key'=>'_zonauto_direct_noindex','compare'=>'NOT EXISTS'],['key'=>'_zonauto_direct_noindex','value'=>'1','compare'=>'!=']];
+        $args['meta_query']=$previous?['relation'=>'AND',$previous,$exclude]:$exclude;
+        return $args;
     }
     public static function exclude_home($query): void {
         if (is_admin() || !$query->is_main_query() || !$query->is_home() || $query->is_feed()) return;
@@ -104,7 +146,7 @@ class ZonAuto_Syndication {
     public static function run(bool $test=false): array {
         $stats=['mode'=>'direct','sources_hit'=>0,'articles_new'=>0,'posted_wp'=>0,'posted_fb'=>0,'errors'=>0];
         $start=microtime(true); $s=self::sources()['apoc']??[];
-        if (!$s || (!$test && empty($s['enabled']))) return $stats;
+        if (!$s || (!$test && empty($s['enabled']))) { if ($test) $stats['errors']++; return $stats; }
         if (!class_exists('WP_HTML_Tag_Processor') || !function_exists('simplexml_load_string')) { $stats['errors']++; return $stats; }
         if (!term_exists((int)$s['category'],'category') || !user_can((int)$s['author'],'edit_posts')) { $stats['errors']++; return $stats; }
         if (!add_option('zonauto_direct_lock',time(),'','no')) {
@@ -131,12 +173,13 @@ class ZonAuto_Syndication {
                 if (get_posts(['post_type'=>'post','post_status'=>['publish','draft','pending','future','private','trash'],'meta_key'=>'_zonauto_direct_key','meta_value'=>$key,'fields'=>'ids','numberposts'=>1])) continue;
                 $encoded=$item->children('http://purl.org/rss/1.0/modules/content/');
                 $html=(string)$encoded->encoded;
-                if (!trim($html) && !empty($s['description_full'])) $html=(string)$item->description;
+                // APOC confirms content:encoded is the full article; never use summaries.
                 if (!trim(wp_strip_all_tags($html))) { $stats['errors']++; continue; }
                 $date=strtotime((string)$item->pubDate);
                 if (!$date || $date>time()) { $stats['errors']++; continue; }
                 if (!$test && $date < (int)($s['start_at']??0)) continue;
                 $html=self::sanitize_release($html);
+                if (!trim(wp_strip_all_tags($html))) { $stats['errors']++; continue; }
                 $media=$item->children('http://search.yahoo.com/mrss/');
                 $image='';
                 foreach ($media->content as $m) {
@@ -158,7 +201,7 @@ class ZonAuto_Syndication {
                     if ($im->next_tag('IMG')) $image=esc_url_raw((string)$im->get_attribute('src'),['https']);
                 }
                 $body='<p><strong>SIARAN PERS BERBAYAR</strong> — Konten distribusi APOC Wire, bukan produk peliputan independen redaksi Zonautara.com.</p>'.$html.'<p>Sumber: <a rel="sponsored nofollow noopener" href="'.esc_url($url).'">APOC Wire</a></p>';
-                $id=wp_insert_post(wp_slash(['post_title'=>$title,'post_content'=>$body,'post_status'=>'draft','post_author'=>(int)$s['author'],'post_category'=>[(int)$s['category']],'meta_input'=>['_zonauto_direct_key'=>$key,'_zonauto_source_url'=>$url,'_zonauto_direct_noindex'=>empty($s['index'])?'1':'0']]),true);
+                $id=wp_insert_post(wp_slash(['post_title'=>$title,'post_content'=>$body,'post_status'=>'draft','post_author'=>(int)$s['author'],'post_category'=>[(int)$s['category']],'meta_input'=>['_zonauto_direct_key'=>$key,'_zonauto_source_url'=>$url,'_zonauto_direct_noindex'=>empty($s['index'])?'1':'0','_yoast_wpseo_meta-robots-noindex'=>empty($s['index'])?'1':'0','rank_math_robots'=>empty($s['index'])?['noindex']:[]]]),true);
                 if (is_wp_error($id)||!$id) { $stats['errors']++; continue; }
                 if (!$image || !self::featured_image($id,$image,$title)) {
                     $stats['errors']++;
@@ -196,10 +239,9 @@ class ZonAuto_Syndication {
         }
         unset($attributes);
         $html=wp_kses($html,$allowed,['https','http','mailto','tel']);
-        // WordPress runs do_shortcode on post content. Encode square brackets in text only.
-        $html=preg_replace_callback('~(^|>)([^<]+)(?=<|$)~s',static function($m){
-            return $m[1].str_replace(['[',']'],['&#91;','&#93;'],$m[2]);
-        },$html);
+        $html=preg_replace('~<!--.*?-->~s','',$html);
+        // Shortcodes can execute in text and attributes; HTML entities preserve display.
+        $html=str_replace(['[',']'],['&#91;','&#93;'],$html);
         return $html;
     }
     private static function featured_image(int $id,string $url,string $title): bool {
@@ -277,7 +319,9 @@ class ZonAuto_Syndication {
         }
     }
     public static function rank_robots(array $robots): array {
-        if (is_singular('post') && get_post_meta(get_queried_object_id(),'_zonauto_direct_noindex',true)==='1') $robots['index']='noindex';
+        if (is_singular('post') && get_post_meta(get_queried_object_id(),'_zonauto_direct_noindex',true)==='1') {
+            unset($robots['noindex']); $robots['index']='noindex';
+        }
         return $robots;
     }
     public static function robots(array $robots): array {
