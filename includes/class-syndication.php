@@ -1,0 +1,115 @@
+<?php
+defined('ABSPATH') || exit;
+
+/** Isolated RSS syndication: no AI, no Facebook, no legacy option changes. */
+class ZonAuto_Syndication {
+    const HOOK = 'zonauto_run_syndication';
+    const OPTION = 'zonauto_direct_sources';
+
+    public static function init(): void {
+        add_action(self::HOOK, [__CLASS__, 'run']);
+        add_action('admin_menu', [__CLASS__, 'menu']);
+        add_action('admin_post_zonauto_direct_save', [__CLASS__, 'save']);
+        add_action('admin_post_zonauto_direct_test', [__CLASS__, 'test']);
+        if (self::sources() && !wp_next_scheduled(self::HOOK)) {
+            wp_schedule_event(time()+60, 'every_15_minutes', self::HOOK);
+        }
+    }
+    public static function sources(): array {
+        return (array)get_option(self::OPTION, []);
+    }
+    public static function deactivate(): void {
+        wp_clear_scheduled_hook(self::HOOK);
+    }
+    public static function menu(): void {
+        add_options_page('ZonAuto Syndication', 'ZonAuto Syndication', 'manage_options', 'zonauto-direct', [__CLASS__, 'page']);
+    }
+    public static function page(): void {
+        if (!current_user_can('manage_options')) return;
+        $s = self::sources()['apoc'] ?? [];
+        echo '<div class="wrap"><h1>ZonAuto Direct Syndication</h1><p>APOC Wire — full RSS content, no AI. Test imports one draft.</p>';
+        if (isset($_GET['direct_result'])) echo '<p>'.esc_html(sanitize_text_field(wp_unslash($_GET['direct_result']))).'</p>';
+        echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="zonauto_direct_save">';
+        wp_nonce_field('zonauto_direct_save');
+        echo '<p>RSS: https://apocwire.com/id/rss.xml</p><p>Category: ';
+        wp_dropdown_categories(['name'=>'category','hide_empty'=>0,'selected'=>(int)($s['category']??0),'show_option_none'=>'Select category','option_none_value'=>0]);
+        echo '</p><p>Author: ';
+        wp_dropdown_users(['name'=>'author','selected'=>(int)($s['author']??get_current_user_id()),'capability'=>'edit_posts']);
+        echo '</p><p><label><input type="checkbox" name="enabled" value="1" '.checked(!empty($s['enabled']),true,false).'> Enable scheduled imports</label></p>';
+        echo '<p><label><input type="checkbox" name="publish" value="1" '.checked(!empty($s['publish']),true,false).'> Publish automatically instead of draft</label></p>';
+        echo '<p><label><input type="checkbox" name="index" value="1" '.checked(!empty($s['index']),true,false).'> Allow search indexing (confirm with partner)</label></p>';
+        echo '<p><label><input type="checkbox" name="description_full" value="1" '.checked(!empty($s['description_full']),true,false).'> Partner confirmed RSS description contains full article</label></p>';
+        submit_button('Save settings'); echo '</form><form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="zonauto_direct_test">';
+        wp_nonce_field('zonauto_direct_test'); submit_button('Import one draft', 'secondary'); echo '</form></div>';
+    }
+    public static function save(): void {
+        if (!current_user_can('manage_options')) wp_die('Forbidden');
+        check_admin_referer('zonauto_direct_save');
+        $cat = absint($_POST['category']??0); $author=absint($_POST['author']??0);
+        if (!$cat || !term_exists($cat,'category') || !$author || !user_can($author,'edit_posts')) wp_die('Select valid category and author.');
+        update_option(self::OPTION,['apoc'=>['category'=>$cat,'author'=>$author,'enabled'=>!empty($_POST['enabled']),'publish'=>!empty($_POST['publish']),'index'=>!empty($_POST['index']),'description_full'=>!empty($_POST['description_full'])]],false);
+        wp_safe_redirect(admin_url('options-general.php?page=zonauto-direct')); exit;
+    }
+    public static function test(): void {
+        if (!current_user_can('manage_options')) wp_die('Forbidden');
+        check_admin_referer('zonauto_direct_test');
+        $r=self::run(true);
+        wp_safe_redirect(add_query_arg('direct_result', 'Imported: '.$r['posted_wp'].'; errors: '.$r['errors'],admin_url('options-general.php?page=zonauto-direct'))); exit;
+    }
+    public static function run(bool $test=false): array {
+        $stats=['mode'=>'direct','sources_hit'=>0,'articles_new'=>0,'posted_wp'=>0,'posted_fb'=>0,'errors'=>0];
+        $start=microtime(true); $s=self::sources()['apoc']??[];
+        if (!$s || (!$test && empty($s['enabled']))) return $stats;
+        if (!add_option('zonauto_direct_lock',time(),'','no')) return $stats;
+        try {
+            $response=wp_safe_remote_get('https://apocwire.com/id/rss.xml',['timeout'=>20,'sslverify'=>true,'redirection'=>2,'limit_response_size'=>8388608]);
+            if (is_wp_error($response) || wp_remote_retrieve_response_code($response)!==200) throw new RuntimeException('RSS HTTP failure');
+            $xml=simplexml_load_string(wp_remote_retrieve_body($response),'SimpleXMLElement',LIBXML_NONET|LIBXML_NOCDATA|LIBXML_NOERROR|LIBXML_NOWARNING);
+            if (!$xml || !isset($xml->channel->item)) throw new RuntimeException('Invalid RSS');
+            $stats['sources_hit']=1;
+            foreach ($xml->channel->item as $item) {
+                if ($stats['posted_wp']>=($test?1:5)) break;
+                $url=esc_url_raw(trim((string)$item->link),['https']);
+                $title=sanitize_text_field((string)$item->title);
+                if (!$url || !$title || ZonAuto_Database::is_duplicate($url)) continue;
+                $guid=trim((string)$item->guid);
+                $key=hash('sha256','apoc|'.($guid?:$url));
+                if (get_posts(['post_type'=>'post','post_status'=>'any','meta_key'=>'_zonauto_direct_key','meta_value'=>$key,'fields'=>'ids','numberposts'=>1])) continue;
+                $encoded=$item->children('http://purl.org/rss/1.0/modules/content/');
+                $html=(string)$encoded->encoded;
+                if (!trim($html) && !empty($s['description_full'])) $html=(string)$item->description;
+                if (!trim(wp_strip_all_tags($html))) { $stats['errors']++; continue; }
+                $date=strtotime((string)$item->pubDate);
+                if ($date && $date>time()) continue;
+                $html=wp_kses_post($html);
+                // Replace existing rel attributes and mark all distributed links sponsored.
+                if (!class_exists('WP_HTML_Tag_Processor')) throw new RuntimeException('WordPress 6.2+ required');
+                $p=new WP_HTML_Tag_Processor($html);
+                while ($p->next_tag('A')) {
+                    $rel=preg_split('/\s+/',trim((string)$p->get_attribute('rel')),-1,PREG_SPLIT_NO_EMPTY);
+                    $p->set_attribute('rel',implode(' ',array_unique(array_merge($rel,['sponsored','nofollow','noopener']))));
+                }
+                $html=$p->get_updated_html();
+                $body='<p><strong>SIARAN PERS BERBAYAR</strong> — Konten distribusi APOC Wire, bukan produk peliputan independen redaksi Zonautara.com.</p>'.$html.'<p>Sumber: <a rel="sponsored nofollow noopener" href="'.esc_url($url).'">APOC Wire</a></p>';
+                $id=wp_insert_post(wp_slash(['post_title'=>$title,'post_content'=>$body,'post_status'=>($test||empty($s['publish']))?'draft':'publish','post_author'=>(int)$s['author'],'post_category'=>[(int)$s['category']],'meta_input'=>['_zonauto_direct_key'=>$key,'_zonauto_source_url'=>$url,'_zonauto_direct_noindex'=>empty($s['index'])?'1':'0']]),true);
+                if (is_wp_error($id)||!$id) { $stats['errors']++; continue; }
+                ZonAuto_Database::mark_fetched($url,'APOC Wire',$title,'direct');
+                ZonAuto_Database::mark_posted($url,$id);
+                $stats['articles_new']++; $stats['posted_wp']++;
+            }
+        } catch (Throwable $e) {
+            $stats['errors']++; error_log('[ZonAuto Direct] '.$e->getMessage());
+        } finally {
+            delete_option('zonauto_direct_lock');
+            $stats['duration_sec']=round(microtime(true)-$start,2);
+            ZonAuto_Database::log_run($stats);
+        }
+        return $stats;
+    }
+    public static function robots(array $robots): array {
+        if (is_singular('post') && get_post_meta(get_queried_object_id(),'_zonauto_direct_noindex',true)==='1') {
+            unset($robots['index']); $robots['noindex']=true;
+        }
+        return $robots;
+    }
+}
