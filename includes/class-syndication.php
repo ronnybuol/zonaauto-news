@@ -48,7 +48,7 @@ class ZonAuto_Syndication {
         echo '<p><label><input type="checkbox" name="index" value="1" '.checked(!empty($s['index']),true,false).'> Allow search indexing (confirm with partner)</label></p>';
         echo '<p><label><input type="checkbox" name="description_full" value="1" '.checked(!empty($s['description_full']),true,false).'> Partner confirmed RSS description contains full article</label></p>';
         echo '<p><label><input type="checkbox" name="exclude_home" value="1" '.checked($s['exclude_home']??true,true,false).'> Sembunyikan dari daftar berita utama homepage</label></p>';
-        echo '<p>Featured image: maksimum 300 KB. Maksimum 5 rilis setiap eksekusi. Facebook dan AI tidak digunakan.</p>';
+        echo '<p>Featured image: maksimum 300 KB. Maksimum 5 rilis setiap eksekusi. Facebook dan AI tidak digunakan.</p><p>Impor terjadwal hanya mengambil rilis sejak pertama diaktifkan. Uji coba dapat mengambil satu rilis lama sebagai draft.</p>';
         submit_button('Simpan pengaturan'); echo '</form><form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="zonauto_direct_test">';
         wp_nonce_field('zonauto_direct_test'); submit_button('Impor satu draft', 'secondary'); echo '</form>';
         $last=get_option('zonauto_direct_last_run',[]);
@@ -62,7 +62,10 @@ class ZonAuto_Syndication {
         check_admin_referer('zonauto_direct_save');
         $cat = absint($_POST['category']??0); $author=absint($_POST['author']??0);
         if (!$cat || !term_exists($cat,'category') || !$author || !user_can($author,'edit_posts')) wp_die('Select valid category and author.');
-        update_option(self::OPTION,['apoc'=>['category'=>$cat,'author'=>$author,'enabled'=>!empty($_POST['enabled']),'publish'=>!empty($_POST['publish']),'index'=>!empty($_POST['index']),'description_full'=>!empty($_POST['description_full']),'exclude_home'=>!empty($_POST['exclude_home'])]],false);
+        $old=self::sources()['apoc']??[];
+        $start_at=(int)($old['start_at']??0);
+        if (!$start_at && !empty($_POST['enabled'])) $start_at=time();
+        update_option(self::OPTION,['apoc'=>['category'=>$cat,'author'=>$author,'enabled'=>!empty($_POST['enabled']),'publish'=>!empty($_POST['publish']),'index'=>!empty($_POST['index']),'description_full'=>!empty($_POST['description_full']),'exclude_home'=>!empty($_POST['exclude_home']),'start_at'=>$start_at]],false);
         if (empty($_POST['enabled'])) self::deactivate();
         elseif (!wp_next_scheduled(self::HOOK)) wp_schedule_event(time()+60,'every_15_minutes',self::HOOK);
         wp_safe_redirect(admin_url('admin.php?page=zonauto-direct')); exit;
@@ -102,6 +105,7 @@ class ZonAuto_Syndication {
         $stats=['mode'=>'direct','sources_hit'=>0,'articles_new'=>0,'posted_wp'=>0,'posted_fb'=>0,'errors'=>0];
         $start=microtime(true); $s=self::sources()['apoc']??[];
         if (!$s || (!$test && empty($s['enabled']))) return $stats;
+        if (!class_exists('WP_HTML_Tag_Processor') || !function_exists('simplexml_load_string')) { $stats['errors']++; return $stats; }
         if (!term_exists((int)$s['category'],'category') || !user_can((int)$s['author'],'edit_posts')) { $stats['errors']++; return $stats; }
         if (!add_option('zonauto_direct_lock',time(),'','no')) {
             // Fail closed; an administrator can clear a stale lock after checking no run is active.
@@ -120,7 +124,7 @@ class ZonAuto_Syndication {
                 if ($stats['posted_wp']>=($test?1:5)) break;
                 $url=esc_url_raw(trim((string)$item->link),['https']);
                 $title=sanitize_text_field((string)$item->title);
-                if (!$url || !$title || ZonAuto_Database::is_duplicate($url)) continue;
+                if (!$url || strpos($url,'https://')!==0 || !$title || ZonAuto_Database::is_duplicate($url)) continue;
                 if (get_posts(['post_type'=>'post','post_status'=>['publish','draft','pending','future','private','trash'],'meta_key'=>'_zonauto_source_url','meta_value'=>$url,'fields'=>'ids','numberposts'=>1])) continue;
                 $guid=trim((string)$item->guid);
                 $key=hash('sha256','apoc|'.($guid?:$url));
@@ -130,8 +134,9 @@ class ZonAuto_Syndication {
                 if (!trim($html) && !empty($s['description_full'])) $html=(string)$item->description;
                 if (!trim(wp_strip_all_tags($html))) { $stats['errors']++; continue; }
                 $date=strtotime((string)$item->pubDate);
-                if ($date && $date>time()) continue;
-                $html=wp_kses_post($html);
+                if (!$date || $date>time()) { $stats['errors']++; continue; }
+                if (!$test && $date < (int)($s['start_at']??0)) continue;
+                $html=self::sanitize_release($html);
                 $media=$item->children('http://search.yahoo.com/mrss/');
                 $image='';
                 foreach ($media->content as $m) {
@@ -181,6 +186,22 @@ class ZonAuto_Syndication {
         }
         return $stats;
     }
+    public static function sanitize_release(string $html): string {
+        // Remove executable embeds, forms, scripts and styles. Preserve article structure.
+        $html=preg_replace('~<(script|style|iframe|object|embed|form|svg|math)\b[^>]*>.*?</\1\s*>~is','',$html);
+        $allowed=wp_kses_allowed_html('post');
+        foreach (['script','style','iframe','object','embed','form','input','button','textarea','select','svg','math','video','audio'] as $tag) unset($allowed[$tag]);
+        foreach ($allowed as &$attributes) {
+            unset($attributes['style'],$attributes['class'],$attributes['id']);
+        }
+        unset($attributes);
+        $html=wp_kses($html,$allowed,['https','http','mailto','tel']);
+        // WordPress runs do_shortcode on post content. Encode square brackets in text only.
+        $html=preg_replace_callback('~(^|>)([^<]+)(?=<|$)~s',static function($m){
+            return $m[1].str_replace(['[',']'],['&#91;','&#93;'],$m[2]);
+        },$html);
+        return $html;
+    }
     private static function featured_image(int $id,string $url,string $title): bool {
         if (!wp_http_validate_url($url) || strpos($url,'https://')!==0) return false;
         require_once ABSPATH.'wp-admin/includes/file.php';
@@ -197,8 +218,12 @@ class ZonAuto_Syndication {
             if (!$ext) return false;
             $size=@getimagesize($tmp);
             if (!$size || $size[0]*$size[1]>25000000) return false;
+            $named=$tmp.'.'.$ext;
+            if (!rename($tmp,$named)) return false;
+            $tmp=$named;
             $upload=$tmp;
             if (filesize($tmp)>self::FEATURED_MAX_BYTES) {
+                if ($mime==='image/gif') return false; // preserve animated originals, hold oversized GIF for review
                 // Preserve aspect ratio; never upload a file over the editorial limit.
                 $editor=wp_get_image_editor($tmp);
                 if (is_wp_error($editor)) return false;
