@@ -32,7 +32,10 @@ $sample='<p><a href="https://example.org/photo.jpg"><img src="https://example.or
 $formatted=ZonAuto_Syndication::format_release($sample,'https://example.org/photo.jpg');
 verify(strpos($formatted,'photo.jpg')===false,'Identical lead image and empty link removed');
 verify(strpos($formatted,'photo2.jpg')!==false,'Other image retained');
-verify(substr_count($formatted,'<h2>')===2 && strpos($formatted,'■')===false,'Subheadings normalized to H2');
+verify(substr_count($formatted,'<p><strong>')===2 && strpos($formatted,'<h2>')===false && strpos($formatted,'■')===false,'Subheadings normalized to bold paragraphs');
 verify(strpos($formatted,'Isi asli &amp; data &#91;abc&#93;.')!==false,'Body text and shortcode protection retained');
 verify(strpos(ZonAuto_Syndication::format_release($sample,'https://example.org/other.jpg'),'photo.jpg')!==false,'Different first image retained');
 verify(strpos(ZonAuto_Syndication::format_release($sample),'photo.jpg')!==false,'Image retained when no featured image confirmed');
+
+$small=ZonAuto_Syndication::format_release('<h2>▼ 【Situs Resmi】</h2><p>Isi asli.</p>');
+verify(strpos($small,'<p><strong>Situs Resmi</strong></p>')!==false,'Decorative heading markers removed and body-sized bold retained');
