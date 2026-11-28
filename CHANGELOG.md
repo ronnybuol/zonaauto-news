@@ -4,6 +4,12 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.0.0/).
 
 ---
 
+## [3.4.0-rc.3] — 2026-11-28
+
+- Gunakan paragraf bold untuk subjudul Direct Syndication, bukan H2.
+- Bersihkan penanda dekoratif pada subjudul tanpa mengubah isi artikel.
+- Pertahankan konfigurasi dan batas featured image 300 KB.
+
 ## [3.4.0-rc.2] — 2026-11-28
 
 - Bersihkan tanda kurung siku pada judul siaran pers.
