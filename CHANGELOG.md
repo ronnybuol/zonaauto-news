@@ -4,6 +4,21 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.0.0/).
 
 ---
 
+## [3.4.0-rc.1] — 2026-11-28
+
+### Ditambahkan
+- Direct Syndication untuk APOC Wire, jalur terpisah dari Rewrite dan Rangkuman.
+- RSS full-text content:encoded, featured image maksimal 300.000 byte, label berbayar, sponsored links, noindex opsional.
+- Konfigurasi kategori, author, jadwal 15 menit, impor satu draft, pencatatan dan retry gambar manual.
+- Tidak ada migrasi tabel atau penghapusan konfigurasi lama. Fitur baru nonaktif secara default.
+
+### Catatan pengujian
+- Memerlukan WordPress 6.2+, PHP 8.0+, SimpleXML, GD atau ImageMagick.
+- Uji di staging sebelum produksi; pengaturan tema, plugin SEO dan feed aktual harus diverifikasi.
+- Dukungan awal satu mitra APOC Wire; pengelolaan mitra tambahan belum tersedia.
+
+---
+
 ## [3.3.1] — 2026-03-27
 
 ### Diperbaiki
