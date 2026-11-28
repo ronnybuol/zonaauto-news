@@ -11,7 +11,7 @@ class ZonAuto_Syndication {
         add_action('admin_menu', [__CLASS__, 'menu']);
         add_action('admin_post_zonauto_direct_save', [__CLASS__, 'save']);
         add_action('admin_post_zonauto_direct_test', [__CLASS__, 'test']);
-        if (self::sources() && !wp_next_scheduled(self::HOOK)) {
+        if (!empty(self::sources()['apoc']['enabled']) && !wp_next_scheduled(self::HOOK)) {
             wp_schedule_event(time()+60, 'every_15_minutes', self::HOOK);
         }
     }
@@ -60,11 +60,18 @@ class ZonAuto_Syndication {
         $stats=['mode'=>'direct','sources_hit'=>0,'articles_new'=>0,'posted_wp'=>0,'posted_fb'=>0,'errors'=>0];
         $start=microtime(true); $s=self::sources()['apoc']??[];
         if (!$s || (!$test && empty($s['enabled']))) return $stats;
-        if (!add_option('zonauto_direct_lock',time(),'','no')) return $stats;
+        if (!term_exists((int)$s['category'],'category') || !user_can((int)$s['author'],'edit_posts')) { $stats['errors']++; return $stats; }
+        if (!add_option('zonauto_direct_lock',time(),'','no')) {
+            // Fail closed; an administrator can clear a stale lock after checking no run is active.
+            $stats['errors']++;
+            return $stats;
+        }
         try {
             $response=wp_safe_remote_get('https://apocwire.com/id/rss.xml',['timeout'=>20,'sslverify'=>true,'redirection'=>2,'limit_response_size'=>8388608]);
             if (is_wp_error($response) || wp_remote_retrieve_response_code($response)!==200) throw new RuntimeException('RSS HTTP failure');
-            $xml=simplexml_load_string(wp_remote_retrieve_body($response),'SimpleXMLElement',LIBXML_NONET|LIBXML_NOCDATA|LIBXML_NOERROR|LIBXML_NOWARNING);
+            $raw=wp_remote_retrieve_body($response);
+            if (stripos($raw,'<!DOCTYPE')!==false || stripos($raw,'<!ENTITY')!==false) throw new RuntimeException('Unsafe XML declaration');
+            $xml=simplexml_load_string($raw,'SimpleXMLElement',LIBXML_NONET|LIBXML_NOCDATA|LIBXML_NOERROR|LIBXML_NOWARNING);
             if (!$xml || !isset($xml->channel->item)) throw new RuntimeException('Invalid RSS');
             $stats['sources_hit']=1;
             foreach ($xml->channel->item as $item) {
@@ -82,6 +89,14 @@ class ZonAuto_Syndication {
                 $date=strtotime((string)$item->pubDate);
                 if ($date && $date>time()) continue;
                 $html=wp_kses_post($html);
+                $media=$item->children('http://search.yahoo.com/mrss/');
+                $image='';
+                foreach ($media->content as $m) {
+                    $a=$m->attributes();
+                    if ((string)$a['medium']==='image' || strpos((string)$a['type'],'image/')===0 || preg_match('/\.(jpe?g|png|webp|gif)(?:\?|$)/i',(string)$a['url'])) {
+                        $image=esc_url_raw((string)$a['url'],['https']); break;
+                    }
+                }
                 // Replace existing rel attributes and mark all distributed links sponsored.
                 if (!class_exists('WP_HTML_Tag_Processor')) throw new RuntimeException('WordPress 6.2+ required');
                 $p=new WP_HTML_Tag_Processor($html);
@@ -90,9 +105,20 @@ class ZonAuto_Syndication {
                     $p->set_attribute('rel',implode(' ',array_unique(array_merge($rel,['sponsored','nofollow','noopener']))));
                 }
                 $html=$p->get_updated_html();
+                if (!$image) {
+                    $im=new WP_HTML_Tag_Processor($html);
+                    if ($im->next_tag('IMG')) $image=esc_url_raw((string)$im->get_attribute('src'),['https']);
+                }
                 $body='<p><strong>SIARAN PERS BERBAYAR</strong> — Konten distribusi APOC Wire, bukan produk peliputan independen redaksi Zonautara.com.</p>'.$html.'<p>Sumber: <a rel="sponsored nofollow noopener" href="'.esc_url($url).'">APOC Wire</a></p>';
-                $id=wp_insert_post(wp_slash(['post_title'=>$title,'post_content'=>$body,'post_status'=>($test||empty($s['publish']))?'draft':'publish','post_author'=>(int)$s['author'],'post_category'=>[(int)$s['category']],'meta_input'=>['_zonauto_direct_key'=>$key,'_zonauto_source_url'=>$url,'_zonauto_direct_noindex'=>empty($s['index'])?'1':'0']]),true);
+                $id=wp_insert_post(wp_slash(['post_title'=>$title,'post_content'=>$body,'post_status'=>'draft','post_author'=>(int)$s['author'],'post_category'=>[(int)$s['category']],'meta_input'=>['_zonauto_direct_key'=>$key,'_zonauto_source_url'=>$url,'_zonauto_direct_noindex'=>empty($s['index'])?'1':'0']]),true);
                 if (is_wp_error($id)||!$id) { $stats['errors']++; continue; }
+                if ($image && !self::featured_image($id,$image,$title)) {
+                    $stats['errors']++;
+                    update_post_meta($id,'_zonauto_direct_image_error','Featured image import failed; review draft.');
+                } elseif (!$test && !empty($s['publish'])) {
+                    $published=wp_update_post(['ID'=>$id,'post_status'=>'publish'],true);
+                    if (is_wp_error($published) || !$published) $stats['errors']++;
+                }
                 ZonAuto_Database::mark_fetched($url,'APOC Wire',$title,'direct');
                 ZonAuto_Database::mark_posted($url,$id);
                 $stats['articles_new']++; $stats['posted_wp']++;
@@ -105,6 +131,29 @@ class ZonAuto_Syndication {
             ZonAuto_Database::log_run($stats);
         }
         return $stats;
+    }
+    private static function featured_image(int $id,string $url,string $title): bool {
+        if (!wp_http_validate_url($url) || strpos($url,'https://')!==0) return false;
+        require_once ABSPATH.'wp-admin/includes/file.php';
+        require_once ABSPATH.'wp-admin/includes/media.php';
+        require_once ABSPATH.'wp-admin/includes/image.php';
+        $tmp=wp_tempnam('zonauto-direct-image');
+        if (!$tmp) return false;
+        try {
+            $res=wp_safe_remote_get($url,['timeout'=>20,'sslverify'=>true,'redirection'=>2,'stream'=>true,'filename'=>$tmp,'limit_response_size'=>8388609]);
+            if (is_wp_error($res) || wp_remote_retrieve_response_code($res)!==200 || filesize($tmp)>8388608) return false;
+            $mime=wp_get_image_mime($tmp);
+            $ext=['image/jpeg'=>'jpg','image/png'=>'png','image/webp'=>'webp','image/gif'=>'gif'][$mime]??'';
+            if (!$ext) return false;
+            $size=@getimagesize($tmp);
+            if (!$size || $size[0]*$size[1]>25000000) return false;
+            $file=['name'=>'apoc-'.substr(hash('sha256',$url),0,20).'.'.$ext,'tmp_name'=>$tmp];
+            $attachment=media_handle_sideload($file,$id,'Foto: APOC Wire',['post_excerpt'=>'Foto: APOC Wire']);
+            if (is_wp_error($attachment)) return false;
+            return (bool)set_post_thumbnail($id,$attachment);
+        } finally {
+            if (is_file($tmp)) @unlink($tmp);
+        }
     }
     public static function robots(array $robots): array {
         if (is_singular('post') && get_post_meta(get_queried_object_id(),'_zonauto_direct_noindex',true)==='1') {
