@@ -1,0 +1,41 @@
+name: Syndication release candidate
+on:
+  push:
+    branches: ['feature/direct-syndication']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.0', '8.1', '8.2', '8.3', '8.4']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: simplexml, dom, gd
+      - name: Lint PHP
+        run: find . -type f -name '*.php' -print0 | xargs -0 -n1 php -l
+      - name: Smoke checks
+        run: php tests/syndication-smoke.php
+  package:
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package
+        run: |
+          mkdir -p /tmp/zonauto-package/zonauto-news
+          cp zonauto-news.php README.md readme.txt CHANGELOG.md /tmp/zonauto-package/zonauto-news/
+          cp -r admin includes /tmp/zonauto-package/zonauto-news/
+          cd /tmp/zonauto-package
+          zip -qr "$GITHUB_WORKSPACE/zonauto-news-3.4.0-rc1.zip" zonauto-news
+          unzip -t "$GITHUB_WORKSPACE/zonauto-news-3.4.0-rc1.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zonauto-news-3.4.0-rc1
+          path: zonauto-news-3.4.0-rc1.zip
